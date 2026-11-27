@@ -26,10 +26,7 @@ class MonetizationViewModel(
     val billingState: StateFlow<BillingUiState> = billingRepository.state
 
     init {
-        if (!BuildConfig.WEDDING_MODE) {
-            rewardedAdManager.loadAd()
-            billingRepository.startConnection()
-        }
+        // Paywall and ads disabled for personal party photobooth use.
     }
 
     suspend fun reservePhotos(photoCount: Int): Boolean = quotaRepository.reservePhotos(photoCount)

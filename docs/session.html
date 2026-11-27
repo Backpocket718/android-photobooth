@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Photobooth Session</title>
+  <style>
+    :root {
+      --bg: #11131a;
+      --card: #1b1f2b;
+      --accent: #e05a7a;
+      --gold: #f0c05a;
+      --text: #f5f6fa;
+      --muted: #a6aec1;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 20px 16px 48px;
+      text-align: center;
+    }
+    .container { max-width: 720px; margin: 0 auto; }
+    h1 { margin: 8px 0 4px; font-size: 1.65rem; color: var(--gold); }
+    .subtitle { margin: 0 0 20px; color: var(--muted); font-size: 0.95rem; }
+    .album-btn {
+      display: inline-block;
+      background: var(--gold);
+      color: #11131a;
+      text-decoration: none;
+      font-weight: 700;
+      padding: 14px 24px;
+      border-radius: 12px;
+      margin-bottom: 24px;
+      font-size: 1rem;
+    }
+    .section-title {
+      text-align: left;
+      font-size: 1.05rem;
+      color: var(--muted);
+      margin: 24px 0 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+    }
+    .card {
+      background: var(--card);
+      border-radius: 16px;
+      padding: 12px;
+      margin-bottom: 16px;
+    }
+    .card img {
+      width: 100%;
+      border-radius: 10px;
+      display: block;
+    }
+    .dl-btn {
+      display: inline-block;
+      margin-top: 10px;
+      background: var(--accent);
+      color: #fff;
+      text-decoration: none;
+      font-weight: 600;
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-size: 0.92rem;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 14px;
+    }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1 id="eventTitle">Photobooth Session</h1>
+    <p class="subtitle">Tap any photo or GIF below to save it to your phone</p>
+
+    <a id="albumLink" class="album-btn hidden" href="#" target="_blank" rel="noopener">
+      View Full Event Album →
+    </a>
+
+    <div id="groupSection" class="hidden">
+      <div class="section-title">4-Photo Group Shot</div>
+      <div class="card">
+        <img id="groupImg" alt="Grouped photobooth shot" />
+        <a id="groupDl" class="dl-btn" download="photobooth-group.jpg" target="_blank" rel="noopener">Open / Save Group Photo</a>
+      </div>
+    </div>
+
+    <div id="gifSection" class="hidden">
+      <div class="section-title">Boomerang GIF</div>
+      <div class="card">
+        <img id="gifImg" alt="Boomerang GIF" />
+        <a id="gifDl" class="dl-btn" download="photobooth-boomerang.gif" target="_blank" rel="noopener">Open / Save Boomerang GIF</a>
+      </div>
+    </div>
+
+    <div id="singlesSection" class="hidden">
+      <div class="section-title">Individual Photos</div>
+      <div id="singlesGrid" class="grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const eventName = params.get("event");
+    if (eventName) {
+      document.getElementById("eventTitle").textContent = eventName;
+      document.title = eventName + " — Photobooth";
+    }
+
+    const album = params.get("album");
+    if (album && (album.startsWith("http://") || album.startsWith("https://"))) {
+      const a = document.getElementById("albumLink");
+      a.href = album;
+      a.classList.remove("hidden");
+    }
+
+    const group = params.get("group");
+    if (group) {
+      document.getElementById("groupImg").src = group;
+      document.getElementById("groupDl").href = group;
+      document.getElementById("groupSection").classList.remove("hidden");
+    }
+
+    const gif = params.get("gif");
+    if (gif) {
+      document.getElementById("gifImg").src = gif;
+      document.getElementById("gifDl").href = gif;
+      document.getElementById("gifSection").classList.remove("hidden");
+    }
+
+    const singles = ["p1", "p2", "p3", "p4"].map(k => params.get(k)).filter(Boolean);
+    if (singles.length > 0) {
+      const grid = document.getElementById("singlesGrid");
+      singles.forEach((url, idx) => {
+        const card = document.createElement("div");
+        card.className = "card";
+        card.innerHTML = `
+          <img src="${url}" alt="Photo ${idx + 1}" />
+          <a class="dl-btn" href="${url}" download="photo-${idx + 1}.jpg" target="_blank" rel="noopener">Open / Save Photo ${idx + 1}</a>
+        `;
+        grid.appendChild(card);
+      });
+      document.getElementById("singlesSection").classList.remove("hidden");
+    }
+  </script>
+</body>
+</html>

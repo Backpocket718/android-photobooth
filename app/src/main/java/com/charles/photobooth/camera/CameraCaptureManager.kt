@@ -72,8 +72,10 @@ class CameraCaptureManager(
         selectors.add(if (useFrontCamera) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA)
         selectors.add(if (useFrontCamera) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA)
 
+        val targetRotation = previewView.display?.rotation ?: android.view.Surface.ROTATION_0
         val imageCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+            .setTargetRotation(targetRotation)
             .build()
 
         cameraProvider.unbindAll()

@@ -54,8 +54,8 @@ fun centerCropToFill(source: Bitmap, targetW: Int, targetH: Int): Bitmap {
     return result
 }
 
-const val OUTPUT_4X6_WIDTH = 1200
-const val OUTPUT_4X6_HEIGHT = 1800
+const val OUTPUT_4X6_WIDTH = 1800
+const val OUTPUT_4X6_HEIGHT = 1200
 
 // Alpha value below which a frame overlay pixel is considered "reveals the photo below".
 private const val FRAME_WINDOW_ALPHA_THRESHOLD = 32
@@ -407,8 +407,8 @@ object BuiltInTemplates {
     )
 
     fun photoStripVertical(eventName: String) = TemplateDefinition(
-        widthPx = OUTPUT_4X6_WIDTH,
-        heightPx = OUTPUT_4X6_HEIGHT,
+        widthPx = 1200,
+        heightPx = 1800,
         frames = listOf(
             FrameSlot(0.1f, 0.02f, 0.8f, 0.3f),
             FrameSlot(0.1f, 0.35f, 0.8f, 0.3f),

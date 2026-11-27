@@ -25,58 +25,15 @@ class PhotoQuotaRepository(
     private val unlimitedKey = booleanPreferencesKey("has_unlimited_photos")
     private val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
 
-    val state: Flow<PhotoQuotaState> = context.photoQuotaDataStore.data.map { prefs ->
-        val today = todayKey()
-        val storedDate = prefs[dateKey]
-        if (BuildConfig.WEDDING_MODE) {
-            return@map PhotoQuotaState(
-                dateKey = today,
-                hasUnlimitedPhotos = true,
-            )
-        }
+    val state: Flow<PhotoQuotaState> = context.photoQuotaDataStore.data.map {
         PhotoQuotaState(
-            dateKey = today,
-            photosUsedToday = if (storedDate == today) prefs[photosUsedKey] ?: 0 else 0,
-            adPhotosEarnedToday = if (storedDate == today) prefs[adPhotosEarnedKey] ?: 0 else 0,
-            hasUnlimitedPhotos = prefs[unlimitedKey] == true,
+            dateKey = todayKey(),
+            hasUnlimitedPhotos = true,
         )
     }
 
     suspend fun reservePhotos(photoCount: Int): Boolean {
-        if (BuildConfig.WEDDING_MODE) return photoCount > 0
-        var reserved = false
-        context.photoQuotaDataStore.edit { prefs ->
-            val current = prefs.toQuotaState()
-            val next = PhotoQuotaPolicy.reserve(current, photoCount)
-            if (next == null) {
-                // In debug builds, transparently refresh the quota and retry so a
-                // tester is never blocked by the daily limit during development.
-                if (BuildConfig.DEBUG) {
-                    val refreshed = current.copy(photosUsedToday = 0, adPhotosEarnedToday = 0)
-                    val retry = PhotoQuotaPolicy.reserve(refreshed, photoCount) ?: return@edit
-                    prefs[dateKey] = retry.dateKey
-                    prefs[photosUsedKey] = retry.photosUsedToday
-                    prefs[adPhotosEarnedKey] = retry.adPhotosEarnedToday
-                    prefs[unlimitedKey] = retry.hasUnlimitedPhotos
-                    reserved = true
-                }
-                return@edit
-            }
-            prefs[dateKey] = next.dateKey
-            prefs[photosUsedKey] = next.photosUsedToday
-            prefs[adPhotosEarnedKey] = next.adPhotosEarnedToday
-            prefs[unlimitedKey] = next.hasUnlimitedPhotos
-            reserved = true
-
-            // Debug only: when the counter would land at zero, recycle it back to a
-            // full daily quota so the visible "X photos left today" rolls back to 15
-            // instead of bottoming out and triggering the paywall.
-            if (BuildConfig.DEBUG && !next.hasUnlimitedPhotos && next.remainingPhotos <= 0) {
-                prefs[photosUsedKey] = 0
-                prefs[adPhotosEarnedKey] = 0
-            }
-        }
-        return reserved
+        return photoCount > 0
     }
 
     suspend fun refundPhotos(photoCount: Int) {

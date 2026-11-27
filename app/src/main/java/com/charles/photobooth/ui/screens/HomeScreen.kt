@@ -265,6 +265,68 @@ fun HomeScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    var showKioskDialog by remember { mutableStateOf(false) }
+                    val homeContext = androidx.compose.ui.platform.LocalContext.current
+
+                    FilledTonalButton(
+                        onClick = { showKioskDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth(0.8f)
+                            .height(56.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = Gold.copy(alpha = 0.2f),
+                            contentColor = Gold,
+                        ),
+                    ) {
+                        Text(
+                            text = "🔒 Kiosk Mode (Lock to App)",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+
+                    if (showKioskDialog) {
+                        androidx.compose.material3.AlertDialog(
+                            onDismissRequest = { showKioskDialog = false },
+                            title = { Text("Kiosk Mode (Pin App)") },
+                            text = {
+                                Text(
+                                    "Lock your tablet to Android Photobooth so guests cannot leave the app:\n\n" +
+                                        "1. Tap 'Open Security Settings' below.\n" +
+                                        "2. Go to More security settings → Pin app → Turn ON (and enable 'Ask for PIN before unpinning').\n" +
+                                        "3. Return here and tap 'Pin App Now'!",
+                                )
+                            },
+                            confirmButton = {
+                                FilledTonalButton(
+                                    onClick = {
+                                        showKioskDialog = false
+                                        runCatching { (homeContext as? android.app.Activity)?.startLockTask() }
+                                    },
+                                ) {
+                                    Text("Pin App Now")
+                                }
+                            },
+                            dismissButton = {
+                                FilledTonalButton(
+                                    onClick = {
+                                        showKioskDialog = false
+                                        runCatching {
+                                            homeContext.startActivity(
+                                                android.content.Intent(android.provider.Settings.ACTION_SECURITY_SETTINGS),
+                                            )
+                                        }
+                                    },
+                                ) {
+                                    Text("Open Security Settings")
+                                }
+                            },
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
                     FilledTonalButton(
                         onClick = onOpenTutorial,
                         modifier = Modifier

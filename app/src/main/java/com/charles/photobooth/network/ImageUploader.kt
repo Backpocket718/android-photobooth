@@ -36,8 +36,8 @@ private fun requireUploadUrl(value: String?, hostName: String): String {
 
 class AnonymousUploader(
     private val uploaders: List<ImageUploader> = listOf(
-        StorageToUploader(),
         CatboxUploader(),
+        StorageToUploader(),
     ),
 ) : ImageUploader {
     override suspend fun upload(file: File): String {

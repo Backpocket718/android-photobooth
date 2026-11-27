@@ -1,5 +1,7 @@
 package com.charles.photobooth.ui.screens
 
+import androidx.compose.ui.input.pointer.pointerInput
+
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -100,6 +102,7 @@ import com.charles.photobooth.ui.theme.TextSecondary
 fun GalleryScreen(
     onBack: () -> Unit,
     initialSelectedPhotoId: Long? = null,
+    autoReturnSeconds: Int? = null,
 ) {
     val context = LocalContext.current
     val printJobNameRes = stringResource(R.string.print_job_name)
@@ -145,10 +148,37 @@ fun GalleryScreen(
         unfocusedTextColor = Color.White,
     )
 
+    val timeoutSec = autoReturnSeconds
+    var idleSecondsLeft by remember(timeoutSec) { mutableStateOf(timeoutSec ?: 0) }
+    if (timeoutSec != null) {
+        androidx.compose.runtime.LaunchedEffect(email, phone, actionState, selectedPhotoId) {
+            idleSecondsLeft = timeoutSec
+        }
+        androidx.compose.runtime.LaunchedEffect(timeoutSec) {
+            while (idleSecondsLeft > 0) {
+                kotlinx.coroutines.delay(1000)
+                idleSecondsLeft -= 1
+            }
+            onBack()
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(DarkBackground),
+            .background(DarkBackground)
+            .let { mod ->
+                if (timeoutSec != null) {
+                    mod.pointerInput(timeoutSec) {
+                        awaitPointerEventScope {
+                            while (true) {
+                                awaitPointerEvent()
+                                idleSecondsLeft = timeoutSec
+                            }
+                        }
+                    }
+                } else mod
+            },
     ) {
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             Row(

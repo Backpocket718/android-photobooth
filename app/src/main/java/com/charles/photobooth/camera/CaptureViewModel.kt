@@ -1,10 +1,13 @@
 package com.charles.photobooth.camera
 
 import android.app.Application
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.charles.photobooth.data.AppDatabase
@@ -42,6 +45,41 @@ internal fun videoOutputDir(app: Application): File? {
     return if (target.exists() || target.mkdirs()) target else null
 }
 
+internal fun exportToPublicPhotoboothFolder(
+    app: Application,
+    sourceFile: File,
+    mimeType: String,
+    eventName: String = "",
+) {
+    if (!sourceFile.exists()) return
+    val sanitizedEvent = eventName.trim().replace(Regex("[^a-zA-Z0-9 _-]"), "").trim()
+    val relativePath = if (sanitizedEvent.isNotBlank()) {
+        "${Environment.DIRECTORY_PICTURES}/Photobooth/$sanitizedEvent"
+    } else {
+        "${Environment.DIRECTORY_PICTURES}/Photobooth"
+    }
+    runCatching {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, sourceFile.name)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val resolver = app.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+            resolver.openOutputStream(uri)?.use { out ->
+                sourceFile.inputStream().use { input -> input.copyTo(out) }
+            }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+        }
+    }.onFailure { e ->
+        android.util.Log.w("PhotoboothExport", "Failed to export ${sourceFile.name} to Pictures/Photobooth", e)
+    }
+}
+
 sealed interface CaptureUiState {
     data object Idle : CaptureUiState
     data class CountingDown(val secondsLeft: Int) : CaptureUiState
@@ -75,6 +113,20 @@ class CaptureViewModel(
 
     fun resetToIdle() {
         _uiState.value = CaptureUiState.Idle
+    }
+
+    suspend fun getPhotoPath(photoId: Long): String? = withContext(Dispatchers.IO) {
+        photoDao.getPhotosByIds(listOf(photoId)).firstOrNull()?.localPath
+    }
+
+    fun deletePhoto(photoId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val photo = photoDao.getPhotosByIds(listOf(photoId)).firstOrNull()
+            if (photo != null) {
+                runCatching { File(photo.localPath).delete() }
+                runCatching { photoDao.deleteById(photo.id) }
+            }
+        }
     }
 
     fun enterPreviewAndUpload(photoId: Long, uploadSettings: UploadSettings) {
@@ -165,6 +217,7 @@ class CaptureViewModel(
         watermarkConfig: WatermarkConfig? = null,
         filter: PhotoFilter = PhotoFilter.NONE,
         thermalPrinterSettings: ThermalPrinterSettings = ThermalPrinterSettings(),
+        exportToPublicFolder: Boolean = true,
         onComplete: (Long?) -> Unit,
     ) {
         val app = getApplication<Application>()
@@ -233,6 +286,11 @@ class CaptureViewModel(
                     filter = filter.name,
                 )
                 val id = photoDao.insert(entity)
+                if (exportToPublicFolder) {
+                    withContext(Dispatchers.IO) {
+                        exportToPublicPhotoboothFolder(app, destFile, "image/jpeg")
+                    }
+                }
                 _uiState.value = CaptureUiState.Saved(id)
                 if (thermalPrinterSettings.enabled && thermalPrinterSettings.autoPrintAfterCapture &&
                     thermalPrinterSettings.deviceAddress.isNotBlank()
@@ -423,6 +481,137 @@ class CaptureViewModel(
             } catch (e: Exception) {
                 android.util.Log.e("CaptureViewModel", "composeTemplate failed", e)
                 _uiState.value = CaptureUiState.Error(e.message ?: "Failed to compose template")
+                onComplete(null)
+            }
+        }
+    }
+
+    /**
+     * Exports a complete multi-shot booth bundle:
+     * 1. Keeps all individual shots and exports each to Pictures/Photobooth.
+     * 2. Composites the grouped 2x2 (or selected template) image and exports it.
+     * 3. Creates a boomerang GIF (forwards then backwards) and exports it.
+     * Returns the grouped composite photo ID so the UI can immediately preview & share it.
+     */
+    fun finalizeBoothBundle(
+        photoIds: List<Long>,
+        template: TemplateDefinition,
+        eventName: String,
+        selectedFrameId: Long? = null,
+        onComplete: (Long?) -> Unit,
+    ) {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val compositeId = withContext(Dispatchers.IO) {
+                    val photosById = photoDao.getPhotosByIds(photoIds).associateBy { it.id }
+                    val orderedPhotos = photoIds.mapNotNull { photosById[it] }
+                    if (orderedPhotos.isEmpty()) {
+                        throw IllegalStateException("No photos available for booth bundle")
+                    }
+
+                    val outputDir = photoOutputDir(app)
+                        ?: throw IllegalStateException("Failed to create photo directory")
+
+                    // 1. Export all individual shots to Pictures/Photobooth/<EventName>
+                    orderedPhotos.forEach { photo ->
+                        exportToPublicPhotoboothFolder(app, File(photo.localPath), "image/jpeg", eventName)
+                    }
+
+                    // 2. Render & export the grouped 4-up composite image
+                    val frameOverlayPath = selectedFrameId?.let { id ->
+                        templateDao.getTemplateByIdSync(id)?.backgroundImagePath
+                    }
+                    val bitmaps = orderedPhotos.map { photo ->
+                        val raw = BitmapFactory.decodeFile(photo.localPath)
+                            ?: throw IllegalStateException("Failed to decode ${photo.localPath}")
+                        val rotated = applyExifRotation(raw, readExifOrientation(photo.localPath))
+                        if (rotated !== raw) raw.recycle()
+                        rotated
+                    }
+                    val timestamp = System.currentTimeMillis()
+                    val groupFile = File(outputDir, "group_${timestamp}.jpg")
+                    val groupId = try {
+                        val composite = renderMultiPhotoTemplate(app, template, bitmaps, frameOverlayPath)
+                        try {
+                            groupFile.outputStream().use { out ->
+                                composite.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                            }
+                        } finally {
+                            composite.recycle()
+                        }
+                        exportToPublicPhotoboothFolder(app, groupFile, "image/jpeg", eventName)
+                        photoDao.insert(
+                            PhotoEntity(
+                                eventName = eventName,
+                                localPath = groupFile.absolutePath,
+                                templateId = null,
+                            ),
+                        )
+                    } finally {
+                        bitmaps.forEach { it.recycle() }
+                    }
+
+                    // 3. Create & export the boomerang GIF (forwards then backwards: 1, 2, 3, 4, 3, 2)
+                    var gifPath: String? = null
+                    if (orderedPhotos.size >= 2) {
+                        val boomerangPhotos = orderedPhotos + orderedPhotos.drop(1).dropLast(1).reversed()
+                        val firstBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(boomerangPhotos.first().localPath, firstBounds)
+                        if (firstBounds.outWidth > 0 && firstBounds.outHeight > 0) {
+                            val targetWidth = minOf(640, firstBounds.outWidth)
+                            val targetHeight = (firstBounds.outHeight * (targetWidth.toFloat() / firstBounds.outWidth))
+                                .toInt()
+                                .coerceAtLeast(1)
+                            val gifFile = File(outputDir, "boomerang_${timestamp}.gif")
+                            gifFile.outputStream().use { out ->
+                                val encoder = GifEncoder(targetWidth, targetHeight, delayMs = 450)
+                                encoder.start(out)
+                                boomerangPhotos.forEach { photo ->
+                                    val raw = BitmapFactory.decodeFile(photo.localPath)
+                                        ?: throw IllegalStateException("Failed to decode ${photo.localPath}")
+                                    val rotated = applyExifRotation(raw, readExifOrientation(photo.localPath))
+                                    try {
+                                        encoder.addFrame(rotated)
+                                    } finally {
+                                        if (rotated !== raw) raw.recycle()
+                                        rotated.recycle()
+                                    }
+                                }
+                                encoder.finish()
+                            }
+                            val sidecar = File(outputDir, gifFile.name + ".frames.txt")
+                            sidecar.writeText(boomerangPhotos.joinToString("\n") { it.localPath })
+                            exportToPublicPhotoboothFolder(app, gifFile, "image/gif", eventName)
+                            gifPath = gifFile.absolutePath
+                            photoDao.insert(
+                                PhotoEntity(
+                                    eventName = eventName,
+                                    localPath = gifFile.absolutePath,
+                                    templateId = null,
+                                ),
+                            )
+                        }
+                    }
+
+                    // 4. Write session bundle manifest next to groupFile so QR upload can share all 6 files
+                    runCatching {
+                        val bundleJson = org.json.JSONObject().apply {
+                            put("event", eventName)
+                            put("group", groupFile.absolutePath)
+                            if (gifPath != null) put("gif", gifPath)
+                            put("singles", org.json.JSONArray(orderedPhotos.map { it.localPath }))
+                        }
+                        File(groupFile.absolutePath + ".bundle.json").writeText(bundleJson.toString())
+                    }
+
+                    groupId
+                }
+                _uiState.value = CaptureUiState.Saved(compositeId)
+                onComplete(compositeId)
+            } catch (e: Exception) {
+                android.util.Log.e("CaptureViewModel", "finalizeBoothBundle failed", e)
+                _uiState.value = CaptureUiState.Error(e.message ?: "Failed to create booth bundle")
                 onComplete(null)
             }
         }

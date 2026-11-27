@@ -133,7 +133,39 @@ class GalleryViewModel(
                     return@launch
                 }
                 val uploader = getUploader()
-                val url = uploader.upload(file)
+                val bundleFile = File(photo.localPath + ".bundle.json")
+                val url = if (bundleFile.exists()) {
+                    val bundle = org.json.JSONObject(bundleFile.readText())
+                    val eventName = bundle.optString("event", photo.eventName)
+                    val groupUrl = uploader.upload(file)
+                    val gifPath = bundle.optString("gif", "")
+                    val gifUrl = if (gifPath.isNotBlank() && File(gifPath).exists()) {
+                        runCatching { uploader.upload(File(gifPath)) }.getOrNull()
+                    } else null
+                    val singlesJson = bundle.optJSONArray("singles")
+                    val singleUrls = mutableListOf<String>()
+                    if (singlesJson != null) {
+                        for (i in 0 until singlesJson.length()) {
+                            val sp = singlesJson.optString(i, "")
+                            if (sp.isNotBlank() && File(sp).exists()) {
+                                runCatching { uploader.upload(File(sp)) }.getOrNull()?.let { singleUrls.add(it) }
+                            }
+                        }
+                    }
+                    val albumUrl = settingsRepo.getCurrentSettings().event.eventAlbumUrl.trim()
+                    val builder = android.net.Uri.parse("https://backpocket718.github.io/android-photobooth/session.html")
+                        .buildUpon()
+                        .appendQueryParameter("event", eventName)
+                        .appendQueryParameter("group", groupUrl)
+                    if (!gifUrl.isNullOrBlank()) builder.appendQueryParameter("gif", gifUrl)
+                    singleUrls.forEachIndexed { idx, sUrl ->
+                        builder.appendQueryParameter("p${idx + 1}", sUrl)
+                    }
+                    if (albumUrl.isNotBlank()) builder.appendQueryParameter("album", albumUrl)
+                    builder.build().toString()
+                } else {
+                    uploader.upload(file)
+                }
                 if (url.isBlank()) {
                     _actionState.value = GalleryActionState.Error("Upload returned empty URL")
                     return@launch
@@ -227,6 +259,19 @@ class GalleryViewModel(
                             val subject = smtpSettings.defaultSubjectTemplate.replace("{eventName}", currentPhoto.eventName)
                             val body = smtpSettings.defaultBodyTemplate.replace("{eventName}", currentPhoto.eventName)
                             client.sendPhotoEmail(to, subject, body, file)
+                            sentSuccess = true
+                        }
+                    } else {
+                        val app = getApplication<Application>()
+                        val emailIntent = android.content.Intent(android.content.Intent.ACTION_SENDTO).apply {
+                            data = android.net.Uri.parse("mailto:")
+                            putExtra(android.content.Intent.EXTRA_EMAIL, arrayOf(to.trim()))
+                            putExtra(android.content.Intent.EXTRA_SUBJECT, "Your Photobooth Photo from ${currentPhoto.eventName}")
+                            putExtra(android.content.Intent.EXTRA_TEXT, "Here is your photobooth photo!\n\nDownload it here:\n$url")
+                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        runCatching {
+                            app.startActivity(emailIntent)
                             sentSuccess = true
                         }
                     }

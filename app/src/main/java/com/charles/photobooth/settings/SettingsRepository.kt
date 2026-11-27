@@ -38,6 +38,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val EVENT_NAME = stringPreferencesKey("event_name")
         val EVENT_DATE = stringPreferencesKey("event_date")
+        val EVENT_ALBUM_URL = stringPreferencesKey("event_album_url")
         val FILENAME_PATTERN = stringPreferencesKey("filename_pattern")
         val CURRENT_TEMPLATE_ID = stringPreferencesKey("current_template_id")
 
@@ -130,6 +131,7 @@ class SettingsRepository(private val context: Context) {
             val updated = block(current)
             prefs[Keys.EVENT_NAME] = updated.eventName
             prefs[Keys.EVENT_DATE] = updated.eventDate
+            prefs[Keys.EVENT_ALBUM_URL] = updated.eventAlbumUrl
             prefs[Keys.FILENAME_PATTERN] = updated.filenamePattern
             prefs[Keys.CURRENT_TEMPLATE_ID] = updated.currentTemplateId?.toString() ?: ""
             prefs[Keys.SELECTED_FRAME_ID] = updated.selectedFrameId?.toString() ?: ""
@@ -248,6 +250,7 @@ class SettingsRepository(private val context: Context) {
         val event = EventSettings(
             eventName = this[Keys.EVENT_NAME] ?: EventSettings().eventName,
             eventDate = this[Keys.EVENT_DATE] ?: EventSettings().eventDate,
+            eventAlbumUrl = this[Keys.EVENT_ALBUM_URL] ?: EventSettings().eventAlbumUrl,
             filenamePattern = this[Keys.FILENAME_PATTERN] ?: EventSettings().filenamePattern,
             currentTemplateId = (this[Keys.CURRENT_TEMPLATE_ID] ?: "").toLongOrNull(),
             selectedFrameId = (this[Keys.SELECTED_FRAME_ID] ?: "").toLongOrNull(),

@@ -5,6 +5,7 @@ import com.charles.photobooth.template.WatermarkPosition
 data class EventSettings(
     val eventName: String = "My Event",
     val eventDate: String = "",
+    val eventAlbumUrl: String = "",
     val filenamePattern: String = "EVENT_yyyyMMdd_HHmmss",
     val currentTemplateId: Long? = null,
     val selectedFrameId: Long? = null,

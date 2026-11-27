@@ -85,6 +85,12 @@ class SettingsViewModel(
         _isSubmitting.value = false
     }
 
+    fun updateEventAlbumUrl(url: String) {
+        viewModelScope.launch {
+            repo.updateEventSettings { it.copy(eventAlbumUrl = url) }
+        }
+    }
+
     val settings: StateFlow<AllSettings> =
         repo.settingsFlow.stateIn(
             scope = viewModelScope,

@@ -27,6 +27,7 @@ sealed class Screen(val route: String) {
     data object Home : Screen("home")
     data object Capture : Screen("capture")
     data object Gallery : Screen("gallery")
+    data object CaptureGallery : Screen("capture_gallery")
     data object GalleryPhoto : Screen("gallery/{photoId}") {
         fun createRoute(photoId: Long): String = "gallery/$photoId"
     }
@@ -90,6 +91,9 @@ fun NavGraph(
                 onOpenShareOptions = { photoId ->
                     navController.navigate(Screen.GalleryPhoto.createRoute(photoId))
                 },
+                onOpenGallery = {
+                    navController.navigate(Screen.CaptureGallery.route)
+                },
                 quotaState = quotaState,
                 rewardedAdState = rewardedAdState,
                 billingState = billingState,
@@ -104,10 +108,17 @@ fun NavGraph(
                 onBack = { navController.popBackStack() },
             )
         }
+        composable(Screen.CaptureGallery.route) {
+            GalleryScreen(
+                onBack = { navController.popBackStack() },
+                autoReturnSeconds = 10,
+            )
+        }
         composable(Screen.GalleryPhoto.route) { backStackEntry ->
             GalleryScreen(
                 onBack = { navController.popBackStack() },
                 initialSelectedPhotoId = backStackEntry.arguments?.getString("photoId")?.toLongOrNull(),
+                autoReturnSeconds = 25,
             )
         }
         composable(Screen.Settings.route) {

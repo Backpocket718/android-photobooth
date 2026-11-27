@@ -352,6 +352,14 @@ private fun EventSettingsSection(
             modifier = Modifier.fillMaxWidth(),
             colors = textFieldColors,
         )
+        val settingsVm: SettingsViewModel = viewModel()
+        StableTextField(
+            value = state.event.eventAlbumUrl,
+            onValueChange = { settingsVm.updateEventAlbumUrl(it) },
+            label = "Full Event Album URL (e.g. Google Photos link)",
+            modifier = Modifier.fillMaxWidth(),
+            colors = textFieldColors,
+        )
         StableTextField(
             value = state.event.filenamePattern,
             onValueChange = { onEventChange(state.event.eventName, state.event.eventDate, it) },

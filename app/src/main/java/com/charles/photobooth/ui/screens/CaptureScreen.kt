@@ -119,6 +119,7 @@ fun CaptureScreen(
     onBack: () -> Unit,
     onFinishedCapture: (Long?) -> Unit,
     onOpenShareOptions: (Long) -> Unit = {},
+    onOpenGallery: () -> Unit = {},
     quotaState: PhotoQuotaState = PhotoQuotaState(),
     rewardedAdState: RewardedAdState = RewardedAdState(),
     billingState: BillingUiState = BillingUiState(),
@@ -149,10 +150,11 @@ fun CaptureScreen(
     val defaultEventName = stringResource(R.string.default_event_name)
     var eventName by rememberSaveable { mutableStateOf(defaultEventName) }
     var eventDate by rememberSaveable { mutableStateOf("") }
+    var eventAlbumUrl by rememberSaveable { mutableStateOf("") }
     var selectedFrameId by rememberSaveable { mutableStateOf<Long?>(null) }
     var watermarkConfig by remember { mutableStateOf<WatermarkConfig?>(null) }
     var uploadSettings by remember { mutableStateOf(UploadSettings()) }
-    var boothMode by rememberSaveable { mutableStateOf(false) }
+    var boothMode by rememberSaveable { mutableStateOf(true) }
     var gifModeEnabled by rememberSaveable { mutableStateOf(false) }
     var videoCaptureEnabled by rememberSaveable { mutableStateOf(false) }
     var videoModeSelected by rememberSaveable { mutableStateOf(false) }
@@ -160,12 +162,13 @@ fun CaptureScreen(
     var recordingSeconds by rememberSaveable { mutableIntStateOf(0) }
     var pendingVideoPath by rememberSaveable { mutableStateOf<String?>(null) }
     var boothPhotoCount by rememberSaveable { mutableIntStateOf(4) }
-    var selectedTemplateKey by rememberSaveable { mutableStateOf(BuiltInTemplates.KEY_NONE) }
+    var selectedTemplateKey by rememberSaveable { mutableStateOf(BuiltInTemplates.KEY_STRIP_2X2) }
     var disabledTemplateKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
     var frontScreenFlashEnabled by rememberSaveable { mutableStateOf(false) }
     var boothPhotosTaken by rememberSaveable { mutableIntStateOf(0) }
     val boothPhotoIds = remember { mutableStateListOf<Long>() }
     var pendingNextBoothShot by remember { mutableStateOf(false) }
+    var shotReview by remember { mutableStateOf<ShotReviewState?>(null) }
     var showFlash by remember { mutableStateOf(false) }
     var selectedFilter by rememberSaveable { mutableStateOf(PhotoFilter.NONE) }
     var cameraId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -187,8 +190,31 @@ fun CaptureScreen(
     fun finishOrPreview(photoId: Long?) {
         if (photoId != null && uploadSettings.autoUploadEnabled && uploadSettings.isAnyUploadDestinationReady) {
             captureViewModel.enterPreviewAndUpload(photoId, uploadSettings)
+        } else if (photoId != null) {
+            captureViewModel.resetToIdle()
+            onOpenShareOptions(photoId)
         } else {
-            onFinishedCapture(photoId)
+            onFinishedCapture(null)
+        }
+    }
+
+    fun finalizeBoothSession(lastPhotoId: Long) {
+        val groupTemplate = multiPhotoTemplate ?: BuiltInTemplates.photoStrip2x2(eventName)
+        captureViewModel.finalizeBoothBundle(
+            photoIds = boothPhotoIds.toList(),
+            template = groupTemplate,
+            eventName = eventName,
+            selectedFrameId = selectedFrameId,
+        ) { compositeId ->
+            quotaReservedForSession = 0
+            if (compositeId == null) {
+                Toast.makeText(
+                    context,
+                    captureTemplateFailedRes,
+                    Toast.LENGTH_LONG,
+                ).show()
+            }
+            finishOrPreview(compositeId ?: lastPhotoId)
         }
     }
 
@@ -197,6 +223,7 @@ fun CaptureScreen(
         useFrontCamera = settings.camera.useFrontCamera
         eventName = if (BuildConfig.WEDDING_MODE) weddingEventNameRes else settings.event.eventName
         eventDate = if (BuildConfig.WEDDING_MODE) weddingEventDateRes else settings.event.eventDate
+        eventAlbumUrl = settings.event.eventAlbumUrl
         selectedFrameId = settings.event.selectedFrameId
         watermarkConfig = if (settings.watermark.enabled && settings.watermark.imagePath.isNotBlank()) {
             WatermarkConfig(
@@ -210,22 +237,16 @@ fun CaptureScreen(
         } else {
             settings.upload
         }
-        boothMode = settings.captureMode.boothMode
-        gifModeEnabled = settings.captureMode.gifModeEnabled
-        videoCaptureEnabled = settings.captureMode.videoCaptureEnabled
-        if (!settings.captureMode.videoCaptureEnabled) {
-            videoModeSelected = false
-        }
-        boothPhotoCount = settings.captureMode.boothPhotoCount
+        // Lock capture to 4-shot 2x2 grouped layout and normal colors
+        boothMode = true
+        gifModeEnabled = false
+        videoCaptureEnabled = false
+        videoModeSelected = false
+        boothPhotoCount = 4
         disabledTemplateKeys = settings.captureMode.disabledTemplateKeys
-        val storedTemplate = settings.captureMode.selectedTemplate
-        selectedTemplateKey = if (storedTemplate in settings.captureMode.disabledTemplateKeys) {
-            BuiltInTemplates.KEY_NONE
-        } else {
-            storedTemplate
-        }
+        selectedTemplateKey = BuiltInTemplates.KEY_STRIP_2X2
         frontScreenFlashEnabled = settings.camera.frontScreenFlashEnabled
-        selectedFilter = try { PhotoFilter.valueOf(settings.captureMode.selectedFilter) } catch (_: Exception) { PhotoFilter.NONE }
+        selectedFilter = PhotoFilter.NONE
         cameraId = settings.camera.cameraId
         thermalPrinterSettings = settings.thermalPrinter
         settingsLoaded = true
@@ -459,6 +480,7 @@ fun CaptureScreen(
                     watermarkConfig = watermarkConfig,
                     filter = selectedFilter,
                     thermalPrinterSettings = thermalPrinterSettings,
+                    exportToPublicFolder = !effectiveBoothMode,
                     onComplete = { id ->
                         if (id == null) {
                             val refundCount = (quotaReservedForSession - boothPhotosTaken).coerceAtLeast(0)
@@ -468,56 +490,25 @@ fun CaptureScreen(
                             return@saveCapturedPhoto
                         }
                         if (effectiveBoothMode) {
-                                boothPhotoIds.add(id)
-                                boothPhotosTaken++
-                                if (boothPhotosTaken < effectiveBoothCount) {
-                                    captureViewModel.resetToIdle()
+                            boothPhotoIds.add(id)
+                            boothPhotosTaken++
+                            captureViewModel.resetToIdle()
+                            showFlash = false
+                            scope.launch {
+                                val path = captureViewModel.getPhotoPath(id)
+                                if (path != null) {
+                                    shotReview = ShotReviewState(
+                                        photoId = id,
+                                        photoPath = path,
+                                        shotNumber = boothPhotosTaken,
+                                        totalShots = effectiveBoothCount,
+                                    )
+                                } else if (boothPhotosTaken < effectiveBoothCount) {
                                     pendingNextBoothShot = true
-                                } else if (gifModeEnabled && boothPhotoIds.size >= 2) {
-                                    // GIF mode takes priority over template composing: if the
-                                    // user explicitly opted into an animated GIF, that's what
-                                    // they want — even when a multi-frame template is selected.
-                                    android.util.Log.i(
-                                        "BoothFlow",
-                                        "Booth complete → creating GIF from ${boothPhotoIds.size} photos (gifModeEnabled=true, template=${multiPhotoTemplate != null})",
-                                    )
-                                    captureViewModel.createGifFromPhotos(
-                                        photoIds = boothPhotoIds.toList(),
-                                        eventName = eventName,
-                                    ) { gifId ->
-                                        quotaReservedForSession = 0
-                                        android.util.Log.i("BoothFlow", "GIF creation completed → gifId=$gifId")
-                                        finishOrPreview(gifId ?: id)
-                                    }
-                                } else if (multiPhotoTemplate != null) {
-                                    android.util.Log.i(
-                                        "BoothFlow",
-                                        "Booth complete → composing template (gifModeEnabled=$gifModeEnabled, photos=${boothPhotoIds.size})",
-                                    )
-                                    captureViewModel.composeTemplate(
-                                        photoIds = boothPhotoIds.toList(),
-                                        template = multiPhotoTemplate,
-                                        eventName = eventName,
-                                        selectedFrameId = selectedFrameId,
-                                    ) { compositeId ->
-                                        quotaReservedForSession = 0
-                                        if (compositeId == null) {
-                                            Toast.makeText(
-                                                context,
-                                                captureTemplateFailedRes,
-                                                Toast.LENGTH_LONG,
-                                            ).show()
-                                        }
-                                        finishOrPreview(compositeId ?: id)
-                                    }
                                 } else {
-                                    android.util.Log.i(
-                                        "BoothFlow",
-                                        "Booth complete → no GIF/template (gifModeEnabled=$gifModeEnabled, photos=${boothPhotoIds.size}, template=null)",
-                                    )
-                                    quotaReservedForSession = 0
-                                    finishOrPreview(id)
+                                    finalizeBoothSession(id)
                                 }
+                            }
                         } else {
                             quotaReservedForSession = 0
                             finishOrPreview(id)
@@ -830,101 +821,7 @@ fun CaptureScreen(
                     }
                 }
 
-                val allChips = listOf(
-                    BuiltInTemplates.KEY_NONE to stringResource(R.string.template_single),
-                    BuiltInTemplates.KEY_STRIP_2X2 to stringResource(R.string.template_strip_2x2),
-                    BuiltInTemplates.KEY_STRIP_VERTICAL to stringResource(R.string.template_strip_vertical),
-                    BuiltInTemplates.KEY_BIRTHDAY to stringResource(R.string.template_birthday),
-                    BuiltInTemplates.KEY_WEDDING to stringResource(R.string.template_wedding),
-                    BuiltInTemplates.KEY_ANNIVERSARY to stringResource(R.string.template_anniversary),
-                    BuiltInTemplates.KEY_HOLIDAY to stringResource(R.string.template_holiday),
-                    BuiltInTemplates.KEY_GENERIC to stringResource(R.string.template_generic),
-                )
-                if (!videoModeSelected) {
-                    Row(
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp)
-                            .padding(bottom = 8.dp),
-                    ) {
-                        PhotoFilter.entries.forEach { filter ->
-                            val selected = selectedFilter == filter
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(if (selected) Rose else DarkBackground.copy(alpha = 0.65f))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) {
-                                        if (selectedFilter != filter) {
-                                            selectedFilter = filter
-                                            scope.launch {
-                                                settingsRepo.updateCaptureModeSettings { it.copy(selectedFilter = filter.name) }
-                                            }
-                                        }
-                                    }
-                                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                            ) {
-                                Text(
-                                    text = filter.displayName,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (!videoModeSelected) {
-                    // NONE always remains so users can always select "single shot"
-                    val templateChips = allChips.filter { (k, _) -> k == BuiltInTemplates.KEY_NONE || k !in disabledTemplateKeys }
-                    Row(
-                        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 0.dp)
-                            .padding(bottom = 12.dp),
-                    ) {
-                        templateChips.forEach { (key, label) ->
-                            val selected = selectedTemplateKey == key
-                            val previewTemplate = when (key) {
-                                BuiltInTemplates.KEY_NONE -> null
-                                BuiltInTemplates.KEY_STRIP_2X2 -> BuiltInTemplates.photoStrip2x2(eventName)
-                                BuiltInTemplates.KEY_STRIP_VERTICAL -> BuiltInTemplates.photoStripVertical(eventName)
-                                else -> BuiltInTemplates.fromKey(key, eventName, eventDate.ifBlank { "Date" })
-                            }
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(if (selected) Rose else DarkBackground.copy(alpha = 0.65f))
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                    ) { selectedTemplateKey = key }
-                                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                            ) {
-                                TemplatePreview(
-                                    template = previewTemplate,
-                                    modifier = Modifier.width(64.dp),
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                )
-                            }
-                        }
-                    }
-                }
+                // Framing and color filter pickers hidden — locked to 4-shot 2x2 with normal colors.
             }
 
             Box(
@@ -972,6 +869,102 @@ fun CaptureScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = Color.White.copy(alpha = 0.7f),
                 textAlign = TextAlign.Center,
+            )
+        }
+
+        if (uiState is CaptureUiState.Idle && shotReview == null) {
+            FilledTonalButton(
+                onClick = onOpenGallery,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(
+                    containerColor = DarkBackground.copy(alpha = 0.8f),
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 20.dp, bottom = 24.dp)
+                    .height(52.dp),
+            ) {
+                Icon(
+                    painter = painterResource(id = android.R.drawable.ic_menu_gallery),
+                    contentDescription = "Gallery",
+                    modifier = Modifier.size(20.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text("Gallery", fontWeight = FontWeight.SemiBold)
+            }
+        }
+
+        if (uiState is CaptureUiState.Idle && shotReview == null && eventAlbumUrl.isNotBlank()) {
+            val albumQr = remember(eventAlbumUrl) {
+                runCatching { QrCodeGenerator.generate(eventAlbumUrl.trim(), 260) }.getOrNull()
+            }
+            if (albumQr != null) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = DarkBackground.copy(alpha = 0.88f)),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = 20.dp, bottom = 20.dp),
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(10.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.White)
+                                .padding(6.dp),
+                        ) {
+                            Image(
+                                bitmap = albumQr.asImageBitmap(),
+                                contentDescription = "Full Event Album QR Code",
+                                modifier = Modifier.size(104.dp),
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Full Event Album",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Gold,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "Scan anytime",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.75f),
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+        }
+
+        shotReview?.let { review ->
+            ShotReviewOverlay(
+                review = review,
+                onRetake = {
+                    captureViewModel.deletePhoto(review.photoId)
+                    boothPhotoIds.remove(review.photoId)
+                    boothPhotosTaken = (boothPhotosTaken - 1).coerceAtLeast(0)
+                    shotReview = null
+                    showFlash = false
+                    captureViewModel.startCountdown()
+                    countdown = 3
+                },
+                onKeep = {
+                    val keptId = review.photoId
+                    shotReview = null
+                    if (boothPhotosTaken < effectiveBoothCount) {
+                        showFlash = false
+                        captureViewModel.startCountdown()
+                        countdown = 3
+                    } else {
+                        finalizeBoothSession(keptId)
+                    }
+                },
             )
         }
 
@@ -1129,7 +1122,7 @@ private fun PreviewControlPanel(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            if (BuildConfig.WEDDING_MODE && preview.mediaType == MediaType.IMAGE) {
+            if (preview.mediaType == MediaType.IMAGE) {
                 FilledTonalButton(
                     onClick = onOpenShareOptions,
                     shape = RoundedCornerShape(12.dp),
@@ -1266,6 +1259,127 @@ private fun PostCapturePreviewOverlay(
                     onOpenShareOptions = onOpenShareOptions,
                     onThermalPrint = onThermalPrint,
                 )
+            }
+        }
+    }
+}
+
+private data class ShotReviewState(
+    val photoId: Long,
+    val photoPath: String,
+    val shotNumber: Int,
+    val totalShots: Int,
+)
+
+@Composable
+private fun ShotReviewOverlay(
+    review: ShotReviewState,
+    onRetake: () -> Unit,
+    onKeep: () -> Unit,
+) {
+    var secondsRemaining by remember(review.photoId) { mutableIntStateOf(4) }
+
+    LaunchedEffect(review.photoId) {
+        while (secondsRemaining > 0) {
+            delay(1000)
+            secondsRemaining--
+        }
+        onKeep()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(DarkBackground)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {},
+            ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center,
+            ) {
+                AsyncImage(
+                    model = java.io.File(review.photoPath),
+                    contentDescription = "Shot ${review.shotNumber} preview",
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Fit,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .width(280.dp)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(DarkBackground.copy(alpha = 0.9f))
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text(
+                    text = "Shot ${review.shotNumber} of ${review.totalShots}",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = Gold,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "How does it look?",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = Color.White.copy(alpha = 0.85f),
+                    textAlign = TextAlign.Center,
+                )
+                Spacer(modifier = Modifier.height(24.dp))
+
+                FilledTonalButton(
+                    onClick = onKeep,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Rose,
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                ) {
+                    val label = if (review.shotNumber < review.totalShots) {
+                        "Keep & Next (${secondsRemaining}s)"
+                    } else {
+                        "Keep & Finish (${secondsRemaining}s)"
+                    }
+                    Text(label, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                FilledTonalButton(
+                    onClick = onRetake,
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = Color.White.copy(alpha = 0.16f),
+                        contentColor = Color.White,
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
+                ) {
+                    Text("Retake Shot", fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                }
             }
         }
     }

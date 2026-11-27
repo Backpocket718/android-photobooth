@@ -9,7 +9,7 @@ data class PhotoQuotaState(
     val dateKey: String = "",
     val photosUsedToday: Int = 0,
     val adPhotosEarnedToday: Int = 0,
-    val hasUnlimitedPhotos: Boolean = false,
+    val hasUnlimitedPhotos: Boolean = true,
 ) {
     val dailyLimit: Int = FREE_PHOTOS_PER_DAY + adPhotosEarnedToday.coerceIn(0, MAX_AD_PHOTOS_PER_DAY)
     val remainingPhotos: Int = if (hasUnlimitedPhotos) Int.MAX_VALUE else (dailyLimit - photosUsedToday).coerceAtLeast(0)
